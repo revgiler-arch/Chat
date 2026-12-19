@@ -13,8 +13,8 @@ android {
         applicationId = "com.revgiler.messenger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.16"
+        versionCode = 17
+        versionName = "0.17"
     }
 
     // Один ключ для всех сборок: его SHA-1 прописан в Firebase, без него не работает вход через Google.

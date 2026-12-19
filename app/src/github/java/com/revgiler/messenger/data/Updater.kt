@@ -21,6 +21,8 @@ data class UpdateInfo(val versionCode: Long, val apkUrl: String)
 /** Проверка и установка обновлений из публичного раздела Releases на GitHub. */
 object Updater {
     private const val RELEASE_API = "https://api.github.com/repos/revgiler-arch/Chat/releases/tags/latest"
+    private const val VERSION_URL = "https://github.com/revgiler-arch/Chat/releases/download/latest/version.json"
+    private const val APK_URL = "https://github.com/revgiler-arch/Chat/releases/download/latest/Messenger.apk"
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -34,22 +36,37 @@ object Updater {
         if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
     }.getOrDefault(0)
 
-    /** Новая версия, если она есть; null — обновлений нет. */
+    /**
+     * Новая версия, если она есть; null — обновлений нет.
+     * Сначала читаем маленький файл version.json из релиза — прямые ссылки на файлы релиза
+     * не упираются в лимит GitHub API (60 запросов в час с одного IP, а у мобильного интернета
+     * IP часто общий на многих). Если файла нет — по-старому, через API.
+     */
     suspend fun check(ctx: Context): UpdateInfo? = withContext(Dispatchers.IO) {
+        val code = runCatching { fromVersionFile() }.getOrNull() ?: fromApi()
+            ?: return@withContext null
+        if (code > currentVersion(ctx)) UpdateInfo(code, APK_URL) else null
+    }
+
+    private fun fromVersionFile(): Long? {
+        val req = Request.Builder().url(VERSION_URL).header("User-Agent", UA).build()
+        return http.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) return null
+            JSONObject(r.body?.string() ?: "{}").optLong("versionCode").takeIf { it > 0 }
+        }
+    }
+
+    private fun fromApi(): Long? {
         val req = Request.Builder().url(RELEASE_API)
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "Messenger-updater")
+            .header("User-Agent", UA)
             .build()
         val json = http.newCall(req).execute().use { r ->
+            if (r.code == 403 || r.code == 429) throw java.io.IOException("GitHub временно ограничил проверку — попробуйте через час")
             if (!r.isSuccessful) throw java.io.IOException("GitHub ответил HTTP ${r.code}")
             JSONObject(r.body?.string() ?: "{}")
         }
-        val code = Regex("""versionCode:\s*(\d+)""").find(json.optString("body"))?.groupValues?.get(1)?.toLongOrNull()
-            ?: return@withContext null
-        val assets = json.optJSONArray("assets") ?: return@withContext null
-        val apk = (0 until assets.length()).map { assets.getJSONObject(it) }
-            .firstOrNull { it.optString("name").endsWith(".apk") } ?: return@withContext null
-        if (code > currentVersion(ctx)) UpdateInfo(code, apk.optString("browser_download_url")) else null
+        return Regex("""versionCode:\s*(\d+)""").find(json.optString("body"))?.groupValues?.get(1)?.toLongOrNull()
     }
 
     /** Скачать APK; [progress] — от 0 до 1. */
