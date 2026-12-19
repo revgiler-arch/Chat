@@ -42,6 +42,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
@@ -49,7 +53,6 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -104,6 +107,15 @@ class CallActivity : ComponentActivity() {
     private var muted by mutableStateOf(false)
     private var cameraOn by mutableStateOf(true)
     private var speaker by mutableStateOf(false)
+    private var route by mutableStateOf(AudioRouter.Route.EARPIECE)
+    private var btAvailable by mutableStateOf(false)
+    private val router by lazy {
+        AudioRouter(this) { r, bt ->
+            route = r
+            btAvailable = bt
+            updateProximity()
+        }
+    }
     private var connectedAt by mutableLongStateOf(0L)
     private var remoteTrack by mutableStateOf<VideoTrack?>(null)
 
@@ -415,6 +427,7 @@ class CallActivity : ComponentActivity() {
         session = null
         restoreAudio()
         runCatching { proximity?.release() }
+        proximity = null
         if (App.activeCallId == callId) App.activeCallId = null
     }
 
@@ -476,42 +489,30 @@ class CallActivity : ComponentActivity() {
     }
 
     private fun setupAudio() {
-        audio.mode = AudioManager.MODE_IN_COMMUNICATION
-        applySpeaker()
-        if (!video) {
-            // во время аудиозвонка экран гаснет, когда телефон у уха
+        // Bluetooth-гарнитура, если подключена; иначе громкая связь для видео и трубка для аудио
+        router.start(preferSpeaker = speaker)
+        // служба звонка: без неё Android отключает микрофон, когда приложение свёрнуто
+        CallService.start(this, title, video, CallActivity::class.java) { hangUp() }
+        updateProximity()
+    }
+
+    /** Экран гаснет у уха только в аудиозвонке через трубку. */
+    private fun updateProximity() {
+        val need = !video && route == AudioRouter.Route.EARPIECE && phase != Phase.Ended
+        if (need && proximity == null) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             if (pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
                 proximity = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "chat:call").apply { acquire(3 * 3_600_000L) }
             }
-        }
-    }
-
-    private fun applySpeaker() {
-        val am = audio
-        if (Build.VERSION.SDK_INT >= 31) {
-            if (speaker) {
-                am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                    ?.let { am.setCommunicationDevice(it) }
-            } else {
-                am.clearCommunicationDevice()
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = speaker
+        } else if (!need && proximity != null) {
+            runCatching { proximity?.release() }
+            proximity = null
         }
     }
 
     private fun restoreAudio() {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= 31) {
-                audio.clearCommunicationDevice()
-            } else {
-                @Suppress("DEPRECATION")
-                audio.isSpeakerphoneOn = false
-            }
-            audio.mode = AudioManager.MODE_NORMAL
-        }
+        router.stop()
+        CallService.stop(this)
     }
 
     private fun showOverLockScreen() {
@@ -584,9 +585,8 @@ class CallActivity : ComponentActivity() {
                                 muted = !muted
                                 session?.setMuted(muted)
                             }
-                            SmallToggle(Icons.AutoMirrored.Filled.VolumeUp, "Динамик", speaker) {
-                                speaker = !speaker
-                                applySpeaker()
+                            SmallToggle(routeIcon(route), route.label, route != AudioRouter.Route.EARPIECE) {
+                                router.next()
                             }
                             if (video) {
                                 SmallToggle(if (cameraOn) Icons.Filled.Videocam else Icons.Filled.VideocamOff, "Камера", !cameraOn) {
@@ -704,4 +704,12 @@ class CallActivity : ComponentActivity() {
                 .putExtra(EXTRA_VIDEO, video)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
+}
+
+/** Значок кнопки звука: куда сейчас идёт звук. */
+internal fun routeIcon(r: AudioRouter.Route): androidx.compose.ui.graphics.vector.ImageVector = when (r) {
+    AudioRouter.Route.BLUETOOTH -> Icons.Filled.Bluetooth
+    AudioRouter.Route.SPEAKER -> Icons.AutoMirrored.Filled.VolumeUp
+    AudioRouter.Route.WIRED -> Icons.Filled.Headphones
+    AudioRouter.Route.EARPIECE -> Icons.Filled.PhoneInTalk
 }

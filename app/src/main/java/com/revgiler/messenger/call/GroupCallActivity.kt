@@ -103,6 +103,8 @@ class GroupCallActivity : ComponentActivity() {
     private var muted by mutableStateOf(false)
     private var cameraOn by mutableStateOf(true)
     private var speaker by mutableStateOf(false)
+    private var route by mutableStateOf(AudioRouter.Route.SPEAKER)
+    private val router by lazy { AudioRouter(this) { r, _ -> route = r } }
     private var startedAt by mutableLongStateOf(0L)
     private var session by mutableStateOf<GroupCallSession?>(null)
     private var localTrack by mutableStateOf<VideoTrack?>(null)
@@ -466,32 +468,15 @@ class GroupCallActivity : ComponentActivity() {
     }
 
     private fun setupAudio() {
-        audio.mode = AudioManager.MODE_IN_COMMUNICATION
-        applySpeaker()
-    }
-
-    private fun applySpeaker() {
-        val am = audio
-        if (Build.VERSION.SDK_INT >= 31) {
-            if (speaker) {
-                am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                    ?.let { am.setCommunicationDevice(it) }
-            } else am.clearCommunicationDevice()
-        } else {
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = speaker
-        }
+        // Bluetooth-гарнитура, если подключена; иначе громкая связь
+        router.start(preferSpeaker = speaker)
+        // служба звонка: без неё Android отключает микрофон и камеру, когда приложение свёрнуто
+        CallService.start(this, title, video, GroupCallActivity::class.java) { hangUp() }
     }
 
     private fun restoreAudio() {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()
-            else {
-                @Suppress("DEPRECATION")
-                audio.isSpeakerphoneOn = false
-            }
-            audio.mode = AudioManager.MODE_NORMAL
-        }
+        router.stop()
+        CallService.stop(this)
     }
 
     // ---------------------------------------------------------------- интерфейс
@@ -535,10 +520,7 @@ class GroupCallActivity : ComponentActivity() {
                             muted = !muted
                             session?.setMuted(muted)
                         }
-                        SmallToggle(Icons.AutoMirrored.Filled.VolumeUp, speaker) {
-                            speaker = !speaker
-                            applySpeaker()
-                        }
+                        SmallToggle(routeIcon(route), route != AudioRouter.Route.EARPIECE) { router.next() }
                         if (video) {
                             SmallToggle(if (cameraOn) Icons.Filled.Videocam else Icons.Filled.VideocamOff, !cameraOn) {
                                 cameraOn = !cameraOn
